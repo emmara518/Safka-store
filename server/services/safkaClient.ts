@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   ProductsListResponse,
   SafkaCity,
@@ -335,11 +337,43 @@ function extractCatalogPage(
   };
 }
 
+function loadSnapshotCatalog(): SafkaProduct[] | null {
+  try {
+    const filePath = path.resolve(process.cwd(), 'public', 'data', 'catalog.json');
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { items?: SafkaProduct[] };
+    if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+      return parsed.items;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function loadSnapshotGovernorates(): SafkaGovernorate[] | null {
+  try {
+    const filePath = path.resolve(process.cwd(), 'public', 'data', 'governorates.json');
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { items?: SafkaGovernorate[] };
+    if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+      return parsed.items.filter((g) => g.is_active);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 let activeCatalogSync: Promise<{ items: SafkaProduct[]; source: 'live' | 'cache' }> | null = null;
 
 /**
  * Pulls EVERY active product page from the linked Safka store and caches the full
  * catalog in SQLite so search, categories, sorting, and pagination cover the entire store.
+ * Falls back cleanly to existing SQLite cache or the bundled public snapshot when
+ * SAFKA_API_KEY is not configured (e.g. external GitHub clone/deploy) or upstream is unreachable.
  */
 export async function syncAllSafkaProducts(
   force = false
@@ -351,54 +385,78 @@ export async function syncAllSafkaProducts(
     }
   }
 
+  const hasApiKey = Boolean(process.env.SAFKA_API_KEY?.trim());
+  if (!hasApiKey) {
+    const staleCached = getCachedFullCatalog<SafkaProduct>({ allowExpired: true });
+    if (staleCached && staleCached.items.length > 0) {
+      return { items: staleCached.items, source: 'cache' };
+    }
+    const snapshot = loadSnapshotCatalog();
+    if (snapshot && snapshot.length > 0) {
+      return { items: snapshot, source: 'cache' };
+    }
+  }
+
   if (activeCatalogSync) {
     return activeCatalogSync;
   }
 
   activeCatalogSync = (async () => {
-    const batchPageSize = 50;
-    const firstRaw = await safkaRequest<Record<string, unknown>>(
-      `/products?page=1&size=${batchPageSize}`,
-      { timeoutMs: 15000 }
-    );
-    const firstPage = extractCatalogPage(firstRaw, 1, batchPageSize);
-    const totalPages = Math.min(200, Math.max(1, firstPage.pages));
+    try {
+      const batchPageSize = 50;
+      const firstRaw = await safkaRequest<Record<string, unknown>>(
+        `/products?page=1&size=${batchPageSize}`,
+        { timeoutMs: 15000 }
+      );
+      const firstPage = extractCatalogPage(firstRaw, 1, batchPageSize);
+      const totalPages = Math.min(200, Math.max(1, firstPage.pages));
 
-    const allRawRecords: Record<string, unknown>[] = [...firstPage.rawItems];
+      const allRawRecords: Record<string, unknown>[] = [...firstPage.rawItems];
 
-    if (totalPages > 1) {
-      const remainingPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 2);
-      const concurrency = 4;
-      for (let i = 0; i < remainingPages.length; i += concurrency) {
-        const chunk = remainingPages.slice(i, i + concurrency);
-        const pagesResults = await Promise.all(
-          chunk.map((pageNum) =>
-            safkaRequest<Record<string, unknown>>(
-              `/products?page=${pageNum}&size=${batchPageSize}`,
-              { timeoutMs: 15000 }
-            ).then((res) => extractCatalogPage(res, pageNum, batchPageSize))
-          )
-        );
-        for (const pageResult of pagesResults) {
-          allRawRecords.push(...pageResult.rawItems);
+      if (totalPages > 1) {
+        const remainingPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 2);
+        const concurrency = 4;
+        for (let i = 0; i < remainingPages.length; i += concurrency) {
+          const chunk = remainingPages.slice(i, i + concurrency);
+          const pagesResults = await Promise.all(
+            chunk.map((pageNum) =>
+              safkaRequest<Record<string, unknown>>(
+                `/products?page=${pageNum}&size=${batchPageSize}`,
+                { timeoutMs: 15000 }
+              ).then((res) => extractCatalogPage(res, pageNum, batchPageSize))
+            )
+          );
+          for (const pageResult of pagesResults) {
+            allRawRecords.push(...pageResult.rawItems);
+          }
         }
       }
-    }
 
-    const seenIds = new Set<string>();
-    const normalizedProducts: SafkaProduct[] = [];
+      const seenIds = new Set<string>();
+      const normalizedProducts: SafkaProduct[] = [];
 
-    for (const rawItem of allRawRecords) {
-      const product = normalizeSafkaProduct(rawItem);
-      if (!product._id || seenIds.has(product._id)) continue;
-      seenIds.add(product._id);
-      if (product.is_active && product.hasAvailableStock) {
-        normalizedProducts.push(product);
+      for (const rawItem of allRawRecords) {
+        const product = normalizeSafkaProduct(rawItem);
+        if (!product._id || seenIds.has(product._id)) continue;
+        seenIds.add(product._id);
+        if (product.is_active && product.hasAvailableStock) {
+          normalizedProducts.push(product);
+        }
       }
-    }
 
-    replaceCachedFullCatalog(normalizedProducts, firstPage.totalItems);
-    return { items: normalizedProducts, source: 'live' as const };
+      replaceCachedFullCatalog(normalizedProducts, firstPage.totalItems);
+      return { items: normalizedProducts, source: 'live' as const };
+    } catch (err) {
+      const staleCached = getCachedFullCatalog<SafkaProduct>({ allowExpired: true });
+      if (staleCached && staleCached.items.length > 0) {
+        return { items: staleCached.items, source: 'cache' as const };
+      }
+      const snapshot = loadSnapshotCatalog();
+      if (snapshot && snapshot.length > 0) {
+        return { items: snapshot, source: 'cache' as const };
+      }
+      throw err;
+    }
   })();
 
   try {
@@ -507,6 +565,19 @@ function extractSingleProductRecord(raw: unknown): Record<string, unknown> | nul
   return null;
 }
 
+function findFallbackProduct(productId: string): SafkaProduct | null {
+  const stale = getCachedProduct(productId, { allowExpired: true }) as SafkaProduct | null;
+  if (stale && stale._id === productId) {
+    return stale;
+  }
+  const snapshot = loadSnapshotCatalog();
+  if (snapshot) {
+    const match = snapshot.find((p) => p._id === productId);
+    if (match) return match;
+  }
+  return null;
+}
+
 export async function getProductDetails(
   productId: string,
   options: { bypassCache?: boolean } = {}
@@ -523,30 +594,43 @@ export async function getProductDetails(
     }
   }
 
+  if (!process.env.SAFKA_API_KEY?.trim()) {
+    const fallback = findFallbackProduct(cleanId);
+    if (fallback) return fallback;
+  }
+
   let raw: unknown = null;
   let candidate: Record<string, unknown> | null = null;
 
   try {
-    raw = await safkaRequest<Record<string, unknown>>(`/product/${encodeURIComponent(cleanId)}`);
-    candidate = extractSingleProductRecord(raw);
-  } catch (err) {
-    if (!(err instanceof SafkaApiError && err.code === 'SAFKA_NOT_FOUND')) {
-      throw err;
-    }
-  }
-
-  if (!candidate) {
     try {
-      raw = await safkaRequest<Record<string, unknown>>(`/products/${encodeURIComponent(cleanId)}`);
+      raw = await safkaRequest<Record<string, unknown>>(`/product/${encodeURIComponent(cleanId)}`);
       candidate = extractSingleProductRecord(raw);
     } catch (err) {
       if (!(err instanceof SafkaApiError && err.code === 'SAFKA_NOT_FOUND')) {
         throw err;
       }
     }
+
+    if (!candidate) {
+      try {
+        raw = await safkaRequest<Record<string, unknown>>(`/products/${encodeURIComponent(cleanId)}`);
+        candidate = extractSingleProductRecord(raw);
+      } catch (err) {
+        if (!(err instanceof SafkaApiError && err.code === 'SAFKA_NOT_FOUND')) {
+          throw err;
+        }
+      }
+    }
+  } catch (err) {
+    const fallback = findFallbackProduct(cleanId);
+    if (fallback) return fallback;
+    throw err;
   }
 
   if (!candidate) {
+    const fallback = findFallbackProduct(cleanId);
+    if (fallback) return fallback;
     throw new SafkaApiError(404, 'PRODUCT_NOT_FOUND', 'Product missing _id', 'المنتج غير متوفر.');
   }
 
@@ -573,6 +657,20 @@ function normalizeCity(raw: unknown): SafkaCity | null {
   return null;
 }
 
+function filterGovernoratesByQuery(
+  list: SafkaGovernorate[],
+  query?: string
+): SafkaGovernorate[] {
+  const cleanQuery = normalizeArabicForSearch(query || '');
+  if (!cleanQuery) return list;
+  return list.filter((g) => {
+    const haystack = normalizeArabicForSearch(
+      `${g.governorateNameAr} ${g.governorateName} ${g.governorate}`
+    );
+    return haystack.includes(cleanQuery);
+  });
+}
+
 export async function getShippingGovernorates(
   options: { bypassCache?: boolean; query?: string } = {}
 ): Promise<SafkaGovernorate[]> {
@@ -583,45 +681,74 @@ export async function getShippingGovernorates(
     }
   }
 
+  if (!process.env.SAFKA_API_KEY?.trim()) {
+    const stale = getCachedGovernorates(undefined, { allowExpired: true });
+    if (stale && stale.length > 0) {
+      return filterGovernoratesByQuery(
+        stale.filter((g) => g.is_active),
+        options.query
+      );
+    }
+    const snap = loadSnapshotGovernorates();
+    if (snap && snap.length > 0) {
+      return filterGovernoratesByQuery(snap, options.query);
+    }
+  }
+
   const search = new URLSearchParams({
     page: '1',
     size: '100',
     query: (options.query || '').trim(),
   });
 
-  const raw = await safkaRequest<Record<string, unknown>>(`/price-list?${search.toString()}`);
-  const payload = (raw && typeof raw === 'object' && 'data' in raw && raw.data && typeof raw.data === 'object'
-    ? raw.data
-    : raw) as Record<string, unknown>;
+  try {
+    const raw = await safkaRequest<Record<string, unknown>>(`/price-list?${search.toString()}`);
+    const payload = (raw && typeof raw === 'object' && 'data' in raw && raw.data && typeof raw.data === 'object'
+      ? raw.data
+      : raw) as Record<string, unknown>;
 
-  const rawItems = Array.isArray(payload.items)
-    ? payload.items
-    : Array.isArray(payload)
-      ? payload
-      : [];
+    const rawItems = Array.isArray(payload.items)
+      ? payload.items
+      : Array.isArray(payload)
+        ? payload
+        : [];
 
-  const governorates: SafkaGovernorate[] = rawItems
-    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
-    .map((g) => {
-      const citiesRaw = Array.isArray(g.cities) ? g.cities : [];
-      const cities = citiesRaw.map(normalizeCity).filter((c): c is SafkaCity => c !== null);
-      return {
-        _id: String(g._id || ''),
-        governorate: String(g.governorate || g.governorateName || ''),
-        price: Number.isFinite(Number(g.price)) ? Number(g.price) : 0,
-        is_active: g.is_active !== false,
-        governorateName: String(g.governorateName || g.governorate || ''),
-        governorateNameAr: String(g.governorateNameAr || g.governorateName || g.governorate || ''),
-        cities,
-      };
-    })
-    .filter((g) => g._id && g.is_active);
+    const governorates: SafkaGovernorate[] = rawItems
+      .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+      .map((g) => {
+        const citiesRaw = Array.isArray(g.cities) ? g.cities : [];
+        const cities = citiesRaw.map(normalizeCity).filter((c): c is SafkaCity => c !== null);
+        return {
+          _id: String(g._id || ''),
+          governorate: String(g.governorate || g.governorateName || ''),
+          price: Number.isFinite(Number(g.price)) ? Number(g.price) : 0,
+          is_active: g.is_active !== false,
+          governorateName: String(g.governorateName || g.governorate || ''),
+          governorateNameAr: String(g.governorateNameAr || g.governorateName || g.governorate || ''),
+          cities,
+        };
+      })
+      .filter((g) => g._id && g.is_active);
 
-  if (!options.query && governorates.length > 0) {
-    setCachedGovernorates(governorates);
+    if (!options.query && governorates.length > 0) {
+      setCachedGovernorates(governorates);
+    }
+
+    return governorates;
+  } catch (err) {
+    const stale = getCachedGovernorates(undefined, { allowExpired: true });
+    if (stale && stale.length > 0) {
+      return filterGovernoratesByQuery(
+        stale.filter((g) => g.is_active),
+        options.query
+      );
+    }
+    const snap = loadSnapshotGovernorates();
+    if (snap && snap.length > 0) {
+      return filterGovernoratesByQuery(snap, options.query);
+    }
+    throw err;
   }
-
-  return governorates;
 }
 
 export interface SafkaCreateOrderPayload {

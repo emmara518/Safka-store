@@ -225,18 +225,16 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`SAFKA server running on http://0.0.0.0:${PORT}`);
-    if (process.env.SAFKA_API_KEY?.trim()) {
-      syncAllSafkaProducts(false)
-        .then((res) => {
-          console.log(`SAFKA catalog ready (${res.items.length} active products, source=${res.source})`);
-        })
-        .catch((err) => {
-          console.warn(
-            'SAFKA initial catalog sync skipped:',
-            err instanceof Error ? err.message : 'Unknown error'
-          );
-        });
-    }
+    syncAllSafkaProducts(false)
+      .then((res) => {
+        console.log(`SAFKA catalog ready (${res.items.length} active products, source=${res.source})`);
+      })
+      .catch((err) => {
+        console.warn(
+          'SAFKA initial catalog sync skipped:',
+          err instanceof Error ? err.message : 'Unknown error'
+        );
+      });
   });
 }
 

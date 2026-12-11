@@ -23,7 +23,10 @@ export function getDb(): DatabaseSync {
   return db;
 }
 
-export function getCachedProduct(productId: string): unknown | null {
+export function getCachedProduct(
+  productId: string,
+  options: { allowExpired?: boolean } = {}
+): unknown | null {
   const db = getDb();
   const row = db
     .prepare(
@@ -31,15 +34,31 @@ export function getCachedProduct(productId: string): unknown | null {
     )
     .get(productId) as { product_data: string; expires_at: string } | undefined;
 
-  if (!row) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
-    return null;
+  if (row) {
+    const notExpired = new Date(row.expires_at).getTime() > Date.now();
+    if (options.allowExpired || notExpired) {
+      try {
+        return JSON.parse(row.product_data);
+      } catch {
+        // fall through to catalog_products
+      }
+    }
   }
-  try {
-    return JSON.parse(row.product_data);
-  } catch {
-    return null;
+
+  if (options.allowExpired) {
+    const catalogRow = db
+      .prepare(`SELECT product_data FROM catalog_products WHERE product_id = ?`)
+      .get(productId) as { product_data: string } | undefined;
+    if (catalogRow) {
+      try {
+        return JSON.parse(catalogRow.product_data);
+      } catch {
+        return null;
+      }
+    }
   }
+
+  return null;
 }
 
 export function setCachedProduct(productId: string, data: unknown, ttlMs = 5 * 60 * 1000): void {
@@ -56,7 +75,10 @@ export function setCachedProduct(productId: string, data: unknown, ttlMs = 5 * 6
   ).run(productId, JSON.stringify(data), now.toISOString(), expires.toISOString());
 }
 
-export function getCachedGovernorates(ttlMs = 15 * 60 * 1000): Array<{
+export function getCachedGovernorates(
+  ttlMs = 15 * 60 * 1000,
+  options: { allowExpired?: boolean } = {}
+): Array<{
   _id: string;
   governorate: string;
   price: number;
@@ -82,8 +104,10 @@ export function getCachedGovernorates(ttlMs = 15 * 60 * 1000): Array<{
   }>;
 
   if (!rows.length) return null;
-  const oldest = Math.min(...rows.map((r) => new Date(r.fetched_at).getTime()));
-  if (Date.now() - oldest > ttlMs) return null;
+  if (!options.allowExpired) {
+    const oldest = Math.min(...rows.map((r) => new Date(r.fetched_at).getTime()));
+    if (Date.now() - oldest > ttlMs) return null;
+  }
 
   return rows.map((r) => ({
     _id: r.governorate_id,
@@ -134,7 +158,9 @@ export function setCachedGovernorates(
   }
 }
 
-export function getCachedFullCatalog<T>(): {
+export function getCachedFullCatalog<T>(
+  options: { allowExpired?: boolean } = {}
+): {
   items: T[];
   syncedAt: string;
   totalUpstreamItems: number;
@@ -155,9 +181,11 @@ export function getCachedFullCatalog<T>(): {
       }
     | undefined;
 
-  if (!meta) return null;
-  if (new Date(meta.expires_at).getTime() <= Date.now()) {
-    return null;
+  if (!options.allowExpired) {
+    if (!meta) return null;
+    if (new Date(meta.expires_at).getTime() <= Date.now()) {
+      return null;
+    }
   }
 
   const rows = db
@@ -179,8 +207,8 @@ export function getCachedFullCatalog<T>(): {
 
   return {
     items,
-    syncedAt: meta.synced_at,
-    totalUpstreamItems: meta.total_upstream_items,
+    syncedAt: meta?.synced_at || new Date().toISOString(),
+    totalUpstreamItems: meta?.total_upstream_items || items.length,
   };
 }
 

@@ -391,5 +391,83 @@ test('Rich-text sanitizer: strips CMS HTML tags, empty Quill list spacers, and e
   assert.equal(faqClean, 'اسم التطبيق\nCar Scanner');
 });
 
+test('Homepage merchandising: prevents product duplication and hides empty category campaigns', async () => {
+  const { buildHomepageMerchandising } = await import('../src/lib/merchandising.ts');
+  const makeProduct = (id: string, slug: 'electronics' | 'home', discountBadge: string | null = null) => ({
+    _id: id,
+    name: `منتج ${id}`,
+    sale_price: 300,
+    description: 'وصف تفصيلي واضح للمنتج لاختبار العرض المميز',
+    image: `https://example.com/${id}.webp`,
+    images: [`https://example.com/${id}.webp`, `https://example.com/${id}-2.webp`],
+    properties: [{ _id: `prop_${id}`, key: 'اللون', value: 'أسود', sale_price: 300, is_available: true }],
+    faqs: [],
+    is_active: true,
+    hasAvailableStock: true,
+    pricing: {
+      supplierPrice: 0,
+      suggestedPrice: 300,
+      commission: null,
+      parseStatus: 'parsed_suggested_only' as const,
+      displayStatus: 'suggested_available' as const,
+      discountBadge,
+      rawNote: null,
+    },
+    category: {
+      slug,
+      nameAr: slug === 'electronics' ? 'إلكترونيات' : 'المنزل والمطبخ',
+      nameEn: slug === 'electronics' ? 'Electronics' : 'Home & Kitchen',
+      iconKey: slug,
+    },
+  });
 
+  const products = [
+    makeProduct('p1', 'electronics', null),
+    makeProduct('p2', 'home', '-15%'),
+    makeProduct('p3', 'electronics', null),
+    makeProduct('p4', 'home', null),
+  ];
+
+  const categories = [
+    { slug: 'electronics', nameAr: 'إلكترونيات', nameEn: 'Electronics', iconKey: 'electronics' as const, count: 2 },
+    { slug: 'home', nameAr: 'المنزل والمطبخ', nameEn: 'Home & Kitchen', iconKey: 'home' as const, count: 2 },
+    { slug: 'beauty', nameAr: 'الجمال والعناية', nameEn: 'Beauty & Care', iconKey: 'beauty' as const, count: 0 },
+  ];
+
+  const result = buildHomepageMerchandising(products, categories, 12);
+  assert.equal(result.featuredDeal?._id, 'p2');
+  assert.equal(result.discoveryProducts.some((p) => p._id === 'p2'), false);
+  assert.equal(result.categoryCampaigns.some((c) => c.slug === 'beauty'), false);
+  assert.equal(result.categoryCampaigns.length, 2);
+});
+
+test('Snapshot fallback: serves catalog and governorates when SAFKA_API_KEY is missing', async () => {
+  const { clearCatalogCache } = await import('../server/services/db.ts');
+  const { getProductDetails, getProductsCatalog, getShippingGovernorates } = await import(
+    '../server/services/safkaClient.ts'
+  );
+
+  const prevKey = process.env.SAFKA_API_KEY;
+  delete process.env.SAFKA_API_KEY;
+
+  try {
+    clearCatalogCache();
+    const catalog = await getProductsCatalog({ page: 1, size: 10 });
+    assert.equal(catalog.source, 'cache');
+    assert.ok(catalog.totalItems > 0);
+    assert.ok(catalog.items.length > 0);
+    assert.equal(catalog.items[0]?.pricing.commission, null);
+    assert.equal(catalog.items[0]?.pricing.supplierPrice, 0);
+
+    const firstId = catalog.items[0]!._id;
+    const single = await getProductDetails(firstId, { bypassCache: true });
+    assert.equal(single._id, firstId);
+
+    const govs = await getShippingGovernorates({ bypassCache: true });
+    assert.ok(govs.length > 0);
+  } finally {
+    if (prevKey === undefined) delete process.env.SAFKA_API_KEY;
+    else process.env.SAFKA_API_KEY = prevKey;
+  }
+});
 
