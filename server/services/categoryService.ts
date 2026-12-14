@@ -14,7 +14,7 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   electronics: [
     'سماعة', 'سماعات', 'بلوتوث', 'شاحن', 'باور بانك', 'ساعة ذكية', 'كابل', 'اسبيكر', 'مكبر صوت',
     'كاميرا', 'راوتر', 'ماوس', 'كيبورد', 'usb', 'earbuds', 'headphone', 'speaker', 'watch', 'power bank',
-    'charger', 'bluetooth', 'smart', 'wireless', 'مروحة', 'تليفون', 'موبايل', 'جراب',
+    'charger', 'bluetooth', 'smart', 'wireless', 'مروحة', 'تليفون', 'موبايل', 'جراب', 'سكوتر', 'scooter',
   ],
   home: [
     'مطبخ', 'منزل', 'منظم', 'كوب', 'مج', 'ترمس', 'مقلاة', 'خلاط', 'عصارة', 'مكنسة', 'مصباح', 'إضاءة',

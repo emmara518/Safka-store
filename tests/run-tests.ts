@@ -471,3 +471,16 @@ test('Snapshot fallback: serves catalog and governorates when SAFKA_API_KEY is m
   }
 });
 
+test('Custom product: Winner Sky E10 is available in catalog and product details', async () => {
+  const { getProductDetails, getProductsCatalog } = await import(
+    '../server/services/safkaClient.ts'
+  );
+  const details = await getProductDetails('winner-sky-e10');
+  assert.equal(details._id, 'winner-sky-e10');
+  assert.equal(details.pricing.suggestedPrice, 24000);
+  assert.equal(details.images.length, 9);
+
+  const searchRes = await getProductsCatalog({ page: 1, size: 10, query: 'Sky E10' });
+  assert.ok(searchRes.items.some((p) => p._id === 'winner-sky-e10'));
+});
+

@@ -10,6 +10,7 @@ import type {
 } from '../../src/types/safka.ts';
 import { cleanSafkaRichText } from '../../src/lib/textSanitizer.ts';
 import { inferLocalCategory, LOCAL_CATEGORIES } from './categoryService.ts';
+import { findCustomProductById, mergeCustomProducts } from './customProducts.ts';
 import {
   getCachedFullCatalog,
   getCachedGovernorates,
@@ -381,7 +382,7 @@ export async function syncAllSafkaProducts(
   if (!force) {
     const cached = getCachedFullCatalog<SafkaProduct>();
     if (cached && cached.items.length > 0) {
-      return { items: cached.items, source: 'cache' };
+      return { items: mergeCustomProducts(cached.items), source: 'cache' };
     }
   }
 
@@ -389,11 +390,11 @@ export async function syncAllSafkaProducts(
   if (!hasApiKey) {
     const staleCached = getCachedFullCatalog<SafkaProduct>({ allowExpired: true });
     if (staleCached && staleCached.items.length > 0) {
-      return { items: staleCached.items, source: 'cache' };
+      return { items: mergeCustomProducts(staleCached.items), source: 'cache' };
     }
     const snapshot = loadSnapshotCatalog();
     if (snapshot && snapshot.length > 0) {
-      return { items: snapshot, source: 'cache' };
+      return { items: mergeCustomProducts(snapshot), source: 'cache' };
     }
   }
 
@@ -444,16 +445,17 @@ export async function syncAllSafkaProducts(
         }
       }
 
-      replaceCachedFullCatalog(normalizedProducts, firstPage.totalItems);
-      return { items: normalizedProducts, source: 'live' as const };
+      const mergedProducts = mergeCustomProducts(normalizedProducts);
+      replaceCachedFullCatalog(mergedProducts, Math.max(firstPage.totalItems, mergedProducts.length));
+      return { items: mergedProducts, source: 'live' as const };
     } catch (err) {
       const staleCached = getCachedFullCatalog<SafkaProduct>({ allowExpired: true });
       if (staleCached && staleCached.items.length > 0) {
-        return { items: staleCached.items, source: 'cache' as const };
+        return { items: mergeCustomProducts(staleCached.items), source: 'cache' as const };
       }
       const snapshot = loadSnapshotCatalog();
       if (snapshot && snapshot.length > 0) {
-        return { items: snapshot, source: 'cache' as const };
+        return { items: mergeCustomProducts(snapshot), source: 'cache' as const };
       }
       throw err;
     }
@@ -566,6 +568,8 @@ function extractSingleProductRecord(raw: unknown): Record<string, unknown> | nul
 }
 
 function findFallbackProduct(productId: string): SafkaProduct | null {
+  const custom = findCustomProductById(productId);
+  if (custom) return custom;
   const stale = getCachedProduct(productId, { allowExpired: true }) as SafkaProduct | null;
   if (stale && stale._id === productId) {
     return stale;
@@ -585,6 +589,11 @@ export async function getProductDetails(
   const cleanId = productId.trim();
   if (!cleanId || !/^[a-zA-Z0-9_-]{4,64}$/.test(cleanId)) {
     throw new SafkaApiError(400, 'INVALID_PRODUCT_ID', 'Invalid product ID', 'معرّف المنتج غير صالح.');
+  }
+
+  const customProduct = findCustomProductById(cleanId);
+  if (customProduct) {
+    return customProduct;
   }
 
   if (!options.bypassCache) {
