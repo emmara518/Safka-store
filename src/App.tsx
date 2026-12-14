@@ -1,4 +1,5 @@
 import React from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/Toast';
@@ -22,8 +23,10 @@ function AppRoutes() {
   const isCheckout = pathname === '/checkout';
 
   let view: React.ReactNode = <NotFoundPage />;
+  let routePattern = pathname || '/';
 
   if (pathname === '/' || pathname === '') {
+    routePattern = '/';
     view = <HomePage />;
   } else if (pathname === '/products') {
     view = <ProductsPage />;
@@ -33,6 +36,7 @@ function AppRoutes() {
     view = <SearchPage />;
   } else if (isPdp) {
     const productId = decodeURIComponent(pathname.replace(/^\/product\//, '').split('/')[0] || '');
+    routePattern = productId ? '/product/[id]' : '/404';
     view = productId ? <ProductDetailsPage productId={productId} /> : <NotFoundPage />;
   } else if (pathname === '/cart') {
     view = <CartPage />;
@@ -40,6 +44,7 @@ function AppRoutes() {
     view = <CheckoutPage />;
   } else if (pathname.startsWith('/order-confirmation/')) {
     const serial = decodeURIComponent(pathname.replace(/^\/order-confirmation\//, ''));
+    routePattern = '/order-confirmation/[serial]';
     view = <OrderConfirmationPage serialNumber={serial} />;
   } else if (pathname === '/track') {
     view = <OrderTrackingPage />;
@@ -57,9 +62,16 @@ function AppRoutes() {
     view = <StaticContentPage page="privacy" />;
   } else if (pathname === '/terms') {
     view = <StaticContentPage page="terms" />;
+  } else {
+    routePattern = '/404';
   }
 
-  return <Layout hideMobileBottomNav={isPdp || isCheckout}>{view}</Layout>;
+  return (
+    <>
+      <Layout hideMobileBottomNav={isPdp || isCheckout}>{view}</Layout>
+      <Analytics framework="vite" route={routePattern} path={pathname || '/'} />
+    </>
+  );
 }
 
 export default function App() {
